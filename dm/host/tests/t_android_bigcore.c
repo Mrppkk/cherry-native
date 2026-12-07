@@ -17,6 +17,13 @@ int main(void) {
       cur = bc_choose(cur, 202, 900, 400, &st); CHECK(cur == 101 && st == 1, "one window over 2x took it");
       cur = bc_choose(cur, 202, 900, 400, &st); CHECK(cur == 202, "two windows over 2x did not take it (%d)", cur);
       cur = bc_choose(cur, 202, 0, 0, &st); CHECK(cur == 202, "an empty window moved it"); }
+    CHECK(bc_bg_mask(elite, 8) == 0x3fu, "elite bg mask: %#x", bc_bg_mask(elite, 8));
+    CHECK(bc_bg_mask(one, 8) == 0x7fu, "one-prime bg mask: %#x", bc_bg_mask(one, 8));
+    CHECK(bc_bg_mask(same, 8) == 0u, "uniform bg mask: %#x", bc_bg_mask(same, 8));
+    CHECK(bc_bg_mask(none, 4) == 0u, "unknown bg mask");
+    CHECK(bc_has_multi_fast(elite, 8) == 1, "elite has 2 prime cores");
+    CHECK(bc_has_multi_fast(one, 8) == 0, "one-prime has 1 prime core");
+    CHECK(bc_has_multi_fast(none, 4) == 0, "unknown has no prime cores");
     if (bad) { fprintf(stderr, "t_android_bigcore: FAIL (%d)\n", bad); return 1; }
     printf("t_android_bigcore: ok\n"); return 0;
 }

@@ -9,9 +9,12 @@
 // hle_nvn.c's frame statistics read (mtl_presented_time)
 #if defined(__ANDROID__)
 #include "vka_swapq.h"   // EVOLVED: 286 item 3
+#include "vka_pmode.h"   // controlled present-mode selection (DM_VK_PRESENT_MODE)
 #include "vka_pacing.h"   // EVOLVED: 287 item 1
 #include "vka_diag.h"   // EVOLVED: 288 part F
 #include "vka.h"
+_Static_assert(VKA_PM_IMMEDIATE == VK_PRESENT_MODE_IMMEDIATE_KHR && VKA_PM_MAILBOX == VK_PRESENT_MODE_MAILBOX_KHR
+               && VKA_PM_FIFO == VK_PRESENT_MODE_FIFO_KHR && VKA_PM_FIFO_RELAXED == VK_PRESENT_MODE_FIFO_RELAXED_KHR, "vka_pmode.h VkPresentModeKHR bounds");
 #include "vka_presentq.h"   // EVOLVED: 273
 typedef struct { const VkPresentInfoKHR *pi; VkResult r; } pres_arg;
 static int pres_call(void *a) { pres_arg *x = a; x->r = vk.vkQueuePresentKHR(V.qp, x->pi); return (int)x->r; }
@@ -731,12 +734,20 @@ static int swap_create(void) {    VkSurfaceCapabilitiesKHR caps; VkResult r = vk
     // Asked and obtained are logged: Android's swapchain (libvulkan) makes minImageCount - 1 + the window's undequeued-buffer minimum images, so the count obtained
     // can stay above the count asked for (the log says it). Nothing else assumes a count: every per-image array is MAXIMG (8) long and walked to g_nimg, and the
     // frames in flight (NFRAME) and the present queue (PQ) do not depend on it
-    {   // EVOLVED: 287 item 8 — "[m] presentmodes:", once: the modes the surface offers and the one used (always FIFO here)
-        static int said; if (!said) { said = 1; VkPresentModeKHR pm[16]; uint32_t npm = 16; char pl[200]; size_t o = 0; pl[0] = 0;
-            if (vk.vkGetPhysicalDeviceSurfacePresentModesKHR && vk.vkGetPhysicalDeviceSurfacePresentModesKHR(V.pd, g_surf, &npm, pm) >= 0)
-                for (uint32_t i = 0; i < npm && o < sizeof pl; i++) o += (size_t)snprintf(pl + o, sizeof pl - o, "%s%s", i ? ", " : "", pm[i] == VK_PRESENT_MODE_FIFO_KHR ? "FIFO" : pm[i] == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" :
-                                                                         pm[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "FIFO_RELAXED" : pm[i] == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE" : "other");
-            VLOG("[m] presentmodes: surface offers %s; used FIFO", pl[0] ? pl : "(the query failed)"); } }
+    VkPresentModeKHR pmode = VK_PRESENT_MODE_FIFO_KHR;
+    {   // Controlled present-mode selection (DM_VK_PRESENT_MODE=fifo|mailbox|fifo_relaxed|immediate; default FIFO, safe fallback to FIFO)
+        VkPresentModeKHR pm[16]; uint32_t npm = 16, offered[16]; int ok_pm = 0;
+        if (vk.vkGetPhysicalDeviceSurfacePresentModesKHR && vk.vkGetPhysicalDeviceSurfacePresentModesKHR(V.pd, g_surf, &npm, pm) >= 0) {
+            ok_pm = 1;
+            for (uint32_t i = 0; i < npm; i++) offered[i] = (uint32_t)pm[i];
+        } else { npm = 0; }
+        const char *pm_env = getenv("DM_VK_PRESENT_MODE"); int pm_fb = 0;
+        pmode = (VkPresentModeKHR)vka_pmode_pick_auto(pm_env, VKA_ENV("DM_FPS_TARGET", 0), offered, npm, &pm_fb);
+        static int said; if (!said) { said = 1; char pl[200]; size_t o = 0; pl[0] = 0;
+            if (ok_pm)
+                for (uint32_t i = 0; i < npm && o < sizeof pl; i++) o += (size_t)snprintf(pl + o, sizeof pl - o, "%s%s", i ? ", " : "", vka_pmode_name((uint32_t)pm[i]));
+            VLOG("[m] presentmodes: surface offers %s; used %s%s", pl[0] ? pl : "(the query failed)", vka_pmode_name((uint32_t)pmode),
+                 pm_fb ? " (fallback from DM_VK_PRESENT_MODE)" : ""); } }
     uint32_t n285 = n; int swq = 0; const char *swsrc = "285";
     n = swq_pick(getenv("DM_VK_SWAP_IMAGES"), getenv("DM_VK_PRESET"), n285, caps.minImageCount, caps.maxImageCount, MAXIMG, &swq, &swsrc);   // (vka_swapq.h)
     VkCompositeAlphaFlagBitsKHR ca = caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR :
@@ -744,7 +755,7 @@ static int swap_create(void) {    VkSurfaceCapabilitiesKHR caps; VkResult r = vk
     VkSwapchainKHR old = g_swap;
     VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_surf, .minImageCount = n, .imageFormat = pick.format, .imageColorSpace = pick.colorSpace,
         .imageExtent = ext, .imageArrayLayers = 1, .imageUsage = usage, .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .preTransform = pre, .compositeAlpha = ca, .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE, .oldSwapchain = old};
+        .preTransform = pre, .compositeAlpha = ca, .presentMode = pmode, .clipped = VK_TRUE, .oldSwapchain = old};
     if (old) { vka_queue_idle(); }
     VkSwapchainKHR sw; r = vk.vkCreateSwapchainKHR(V.dev, &ci, NULL, &sw);
     if (old) {
@@ -797,7 +808,7 @@ static int swap_create(void) {    VkSurfaceCapabilitiesKHR caps; VkResult r = vk
     if (V.display_timing && vk.vkGetRefreshCycleDurationGOOGLE) { VkRefreshCycleDurationGOOGLE rc; if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, sw, &rc)) g_refresh_ns = rc.refreshDuration; }
     g_last_desired = 0; g_recreate = 0;
     g_refresh_n = 0;
-    VLOG("swapchain %ux%u, %u images, format %d, FIFO, transform %#x (surface %#x%s), refresh %.2f Hz%s", ext.width, ext.height, g_nimg, pick.format, pre, caps.currentTransform,
+    VLOG("swapchain %ux%u, %u images, format %d, %s, transform %#x (surface %#x%s), refresh %.2f Hz%s", ext.width, ext.height, g_nimg, pick.format, vka_pmode_name((uint32_t)pmode), pre, caps.currentTransform,
          rot_rotates(pre) ? ": pre-rotated" : rot_rotates(caps.currentTransform) ? ": the compositor rotates" : "", g_refresh_ns ? 1e9 / g_refresh_ns : 0.0,
          V.display_timing ? ", display timing" : "");
     return 1;

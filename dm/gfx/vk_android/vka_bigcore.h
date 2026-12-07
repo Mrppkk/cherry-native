@@ -23,3 +23,21 @@ static inline int bc_choose(int cur, int top, uint64_t top_n, uint64_t cur_n, in
     if (top != cur && top_n > 2 * cur_n) { if (++*streak >= 2) { *streak = 0; return top; } return cur; }
     *streak = 0; return cur;
 }
+// Background compiler affinity mask (DM_VK_COMPILER_BG_CORES): all cores strictly slower than the prime cluster so vk-psopt / vk-psoasync / vk-prewarm
+// never steal prime cores from vk-replay or the main submitting game thread (returns 0 when every core has the same max freq or none is known).
+static inline uint32_t bc_bg_mask(const int *maxf, int n) {
+    int top = -1;
+    for (int c = 0; c < n && c < 32; c++) if (maxf[c] > top) top = maxf[c];
+    if (top <= 0) return 0;
+    uint32_t bg = 0;
+    for (int c = 0; c < n && c < 32; c++) if (maxf[c] > 0 && maxf[c] < top) bg |= 1u << c;
+    return bg;
+}
+// Returns 1 when the fastest cluster has at least two distinct prime/big cores (so vk-replay and the main game thread each get a dedicated fastest core).
+static inline int bc_has_multi_fast(const int *maxf, int n) {
+    int top = -1, cnt = 0;
+    for (int c = 0; c < n && c < 32; c++) if (maxf[c] > top) top = maxf[c];
+    if (top <= 0) return 0;
+    for (int c = 0; c < n && c < 32; c++) if (maxf[c] == top) cnt++;
+    return cnt >= 2;
+}

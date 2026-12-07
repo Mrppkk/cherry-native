@@ -532,6 +532,7 @@ static void rpx_frame_end(void) {
 }
 static int rpx_att_has(uint64_t im) { for (unsigned k = 0, h = (unsigned)((im >> 4) * 2654435761u); k < 256; k++) { uint64_t x = g_rpx_att[(h + k) & 255]; if (x == im) return 1; if (!x) return 0; } return 0; }
 static void rpx_att_put(uint64_t im) { for (unsigned k = 0, h = (unsigned)((im >> 4) * 2654435761u); k < 256; k++) { uint64_t *x = &g_rpx_att[(h + k) & 255]; if (*x == im) return; if (!*x) { *x = im; return; } } }
+int vka_rpx_active(void) { return g_rpx_n != 0; }
 void vka_rpx_read(const void *im) {   // vka_tex.c: an image bound for reading (a texture binding); the recording thread
     if (!g_rpx_n || !im || !rpx_att_has((uint64_t)(uintptr_t)im)) return;
     for (int i = 0; i < g_rpx_n; i++) if (i != g_rpx_cur) for (int k = 0; k < g_rpx[i].natt; k++) if (g_rpx[i].att[k] == (uint64_t)(uintptr_t)im) g_rpx_read[i] = 1;
@@ -586,11 +587,13 @@ void vka_m_repass_line(char *b, size_t n) {
              g_rpx_last.identical ? "yes (the same programs, depth function and colour mask too)" : "no (the same geometry; another pixel program, depth function or colour mask)", og[g_rpx_last.origin],
              g_rpx_last.read ? "yes" : "no (not sampled nor bound again before the frame ended)");
 }
+static uint64_t g_rp_epoch;
 void vka_rp_end(void) {
     if (g_rpx_on) { rpx_commit(); g_rpx_cur = -1; }   // (286 item 9a)
     if (g_attparts < 0) { char v[8]; g_attparts = vka_env_str("DM_VK_ATTACHMENT_PARTS", v, sizeof v) ? 2 + (atoi(v) != 0) : 0; }   // 2 / 3: set off / on; 0: not set (DM_VK_RP_SCOPE rules)
     if (PC.n) pc_flush();
     if (!R.on) return;
+    g_rp_epoch++;
     if (g_zlog_pass && zlog_room()) VLOG("zlog pass %llu end", (unsigned long long)vka_n_rp);
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
@@ -807,6 +810,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
 static int rp_begin_(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d, int omit_color) {
     if (R.on && R.color_omitted && !omit_color) { g_ucol_reopen++; vka_rp_end(); }   // EVOLVED: 273 — a colour writer: the targets again
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
+    g_rp_epoch++;
     if (vka_ind_split()) { void vka_part_split(void); vka_part_split(); }   // DM_VK_IND_PEEK=4: the work before this pass in a part of its own (ind_peek)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
     // PEANUTS begin: the targets at one scale before the pass is laid out over them (DM_RES_SCALE)
@@ -1686,11 +1690,11 @@ static writes_t g_w;
 // (the first 64), with the texture. Such a binding is read through a view of the shader's class of the same texel size (vka_tex.c class_twin) unless its module is retyped
 static void class_note(const vka_shader *sh, int st, const vka_res *r, int tid, int storage) {
     static uint64_t seen[4096]; static int nlog;
+    if (nlog >= 64) return;
     int want = r->dim & DMSH_VK_DIM_SINT ? 2 : r->dim & DMSH_VK_DIM_UINT ? 1 : 0;
     uint64_t h = (sh->key ^ (uint64_t)st << 56 ^ (uint64_t)r->binding << 40 ^ (uint64_t)want << 38) | 1;
     uint32_t s = (uint32_t)(h * 0x9e3779b97f4a7c15ull >> 52);
     for (uint32_t n = 0; n < 4096; n++, s = (s + 1) & 4095) { if (seen[s] == h) return; if (!seen[s]) break; }
-    if (nlog >= 64) return;
     seen[s] = h;
     int have = vka_tex_id_class_rec(tid);
     if (have == want) return;
@@ -1722,6 +1726,8 @@ static int rs_support(const vka_dstate *d, int st, const vka_shader *sh, VkDescr
     return 1;
 }
 // PEANUTS end
+// Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
+static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE], view_ok; uint64_t view_epoch; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][512]; VkImageView view[VKA_NSTAGE][512]; } g_wk;
 static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const vka_res *r, int n, int pool, c0_at *c0) {
     for (int i = 0; i < n; i++) {
         if (g_w.n == 512) { VRED_ONCE("more than 512 descriptors in one draw"); return 0; }
@@ -1770,7 +1776,9 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
             if (r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLER) {
                 int tid = r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG ? r[i].tid : 0;
-                if (tid && vka_tex_id_is_buffer(tid)) {   // a buffer texture read as an image: its copy (vka_tbuf.c, made in make_images); as a storage image, not done
+                if (tid && !storage && r[i].what == VKA_R_TEX && g_wk.view_ok && g_wk.view_epoch == g_rp_epoch && r == g_wk.r[st] && g_wk.view[st][i]) {
+                    v = g_wk.view[st][i];
+                } else if (tid && vka_tex_id_is_buffer(tid)) {   // a buffer texture read as an image: its copy (vka_tbuf.c, made in make_images); as a storage image, not done
                     if (!storage) v = vka_tbuf_image_view(tid, r[i].dim);
                     else { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("shader %016llx binding %u: buffer texture ID %d bound as a storage image: not done, it reads and writes nothing", (unsigned long long)sh->key, r[i].binding, tid); }
                     if (!v && !V.null_desc) v = placeholder(r[i].dim, storage);
@@ -1810,10 +1818,9 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
     }
     return 1;
 }
-// Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
-static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE]; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][512]; } g_wk;
 static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     uint64_t t0_ = g_prof ? cntvct() : 0;
+    g_wk.view_ok = 0;
     vka_texu_elem = VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
     if (vka_rs_on()) memset(g_rsx, 0, sizeof g_rsx);   // PEANUTS: (rs_fetch_fix sets it for the walk's draw or dispatch)
     for (int st = 0; st < VKA_NSTAGE; st++) {
@@ -1911,7 +1918,7 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     // only those are pushed. Vulkan lets push descriptors be updated incrementally; the others stay as the last push left them (until the set is disturbed: a new command
     // buffer or part, a set bound in its place, which forget g_pd)
     g_dwn = 0;
-    if (VKA_ENV("DM_VK_PUSH_DELTA", ZELDA_OR_OPT("PUSH_DELTA")) && g_pd[c]   /* DEF-A A8: DM_OPT_PUSH_DELTA */   /* EVOLVED: 280 item 11 — on by default on OoT, every driver */.n == k && g_pd[c].w[0] == buf[0] && g_pd[c].w[1] == buf[1]) {
+    if (VKA_ENV("DM_VK_PUSH_DELTA", 1) && g_pd[c].n == k && g_pd[c].w[0] == buf[0] && g_pd[c].w[1] == buf[1]) {
         int ok = 1;
         for (uint32_t i = 0; i < g_w.n && ok; i++) {
             const uint64_t *a = g_pd[c].w + 2 + 4 * (size_t)i, *b = buf + 2 + 4 * (size_t)i;
@@ -2022,19 +2029,34 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
 // Images first used by a draw (from the walk, walk_all), or remade with storage use (vka_tex.c img_storage_upgrade): dry = only whether there is one
 static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], int dry) {
     (void)d; int any = 0;
+    if (dry) g_wk.view_ok = 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st]) continue;
         const vka_res *r = g_wk.r[st];
-        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG) && r[i].tid
-                                                 && (vka_tex_id_pending_rec(r[i].tid, r[i].dim) || (r[i].what == VKA_R_IMG && vka_tex_id_storage_pending(r[i].tid)))) {   // (an image remade with storage use copies its content: outside the pass)
-            any = 1; if (dry) return 1;
-            vka_tex_id_view(r[i].tid, g_cb, r[i].dim, wbf_view_of_binding(r[i].what == VKA_R_IMG, r[i].flags, DMSH_VK_BF_RW), NULL);
-        }
-        for (int i = 0; i < g_wk.n[st]; i++) if (r[i].what == VKA_R_TEX && r[i].tid && vka_tbuf_pending(r[i].tid, r[i].dim)) {   // a buffer texture read as an image: its copy (vka_tbuf.c), outside the pass
-            any = 1; if (dry) return 1;
-            vka_tbuf_refresh(r[i].tid, r[i].dim, g_cb);
+        for (int i = 0; i < g_wk.n[st]; i++) {
+            if (r[i].what == VKA_R_TEX && r[i].tid) {
+                if (dry) {
+                    VkImageView cv = VK_NULL_HANDLE;
+                    if (vka_tex_id_probe_rec(r[i].tid, r[i].dim, &cv)) { g_wk.view[st][i] = cv; continue; }
+                    g_wk.view[st][i] = VK_NULL_HANDLE;
+                }
+                if (vka_tex_id_pending_rec(r[i].tid, r[i].dim)) {
+                    any = 1; if (dry) return 1;
+                    vka_tex_id_view(r[i].tid, g_cb, r[i].dim, 0, NULL);
+                } else if (vka_tbuf_pending(r[i].tid, r[i].dim)) {
+                    any = 1; if (dry) return 1;
+                    vka_tbuf_refresh(r[i].tid, r[i].dim, g_cb);
+                }
+            } else if (r[i].what == VKA_R_IMG && r[i].tid) {
+                if (dry) g_wk.view[st][i] = VK_NULL_HANDLE;
+                if (vka_tex_id_pending_rec(r[i].tid, r[i].dim) || vka_tex_id_storage_pending(r[i].tid)) {   // (an image remade with storage use copies its content: outside the pass)
+                    any = 1; if (dry) return 1;
+                    vka_tex_id_view(r[i].tid, g_cb, r[i].dim, wbf_view_of_binding(1, r[i].flags, DMSH_VK_BF_RW), NULL);
+                }
+            }
         }
     }
+    if (dry && !any) { g_wk.view_ok = 1; g_wk.view_epoch = g_rp_epoch; }
     return any;
 }
 

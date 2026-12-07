@@ -1594,9 +1594,10 @@ static uint32_t d_levels_of(const tex_t *t) { return t->d.levels ? (uint32_t)t->
 // a texture's pool is placed Vulkan memory once the GPU has an address in it (vka_mem.c): one VkDeviceMemory, committed when allocated, mapped at the pool's address, so
 // dropping those pages (madvise) frees nothing; releasing them would take splitting the pool's allocation (open). DM_VK_TEX_SOFT=0 / 1 overrides the profile (live: images made from then on)
 static int soft_on(void) {
-    // RAM saver (DM_VK_RAM_SAVER) turns it on for a game whose profile does not forbid it (ram_saver_soft off); DM_VK_TEX_SOFT=0 / 1 still wins
-    int on = VKA_ENV("DM_VK_TEX_SOFT", DM_GAME_TEX_SOFT || (DM_GAME_RAM_SAVER_SOFT && VKA_ENV("DM_VK_RAM_SAVER", 0))) != 0;
-    static _Atomic int logged; if (on && !atomic_exchange(&logged, 1)) VLOG("soft textures: large block-compressed textures from the game's files kept without their finest level (profile tex_soft; DM_VK_TEX_SOFT=0 turns it off)");
+    // RAM saver (DM_VK_RAM_SAVER) or <=12 GiB low-RAM devices (DM_VK_LOW_RAM_SOFT, default 1) turn soft textures on when the profile allows it; DM_VK_TEX_SOFT=0 / 1 still wins.
+    int low_ram_soft = DM_GAME_RAM_SAVER_SOFT && VKA_ENV("DM_VK_LOW_RAM_SOFT", 1) && vka_low_ram();
+    int on = VKA_ENV("DM_VK_TEX_SOFT", DM_GAME_TEX_SOFT || low_ram_soft || (DM_GAME_RAM_SAVER_SOFT && VKA_ENV("DM_VK_RAM_SAVER", 0))) != 0;
+    static _Atomic int logged; if (on && !atomic_exchange(&logged, 1)) VLOG("soft textures: large block-compressed textures from the game's files kept without their finest level (profile tex_soft / low-RAM; DM_VK_TEX_SOFT=0 turns it off)");
     return on;
 }
 static int soft_want(const tex_t *t, const vka_fmt *f, int mode) {   // caller holds g_tmu
@@ -1634,7 +1635,7 @@ static vktl_cfg img_cfg(void) {
     c.hold = VKA_ENVF("DM_VK_IMG_PSI_HOLD", VKTL_PSI_HOLD);
     c.ease = VKA_ENVF("DM_VK_IMG_PSI_EASE", VKTL_PSI_EASE);
     c.shrink = VKA_ENVF("DM_VK_IMG_PSI_SHRINK", VKTL_PSI_SHRINK);
-    c.saver = VKA_ENV("DM_VK_RAM_SAVER", 0);
+    c.saver = VKA_ENV("DM_VK_RAM_SAVER", vka_low_ram() ? 1 : 0);
     return vktl_cfg_check(c);   // (vktl_cfg_check: a hold mark at or under the ease mark flaps, so the defaults fill in for it)
 }
 enum { IK_GPU, IK_ZERO_SHARED, IK_BC, IK_RAW, IK_SPARSE, IK_CLEARED, IK_N };
@@ -1929,7 +1930,7 @@ static int img_forget_locked(vka_img *im) {
     return 1;
 }
 static void vka_tex_retire_dead_locked(void) {
-    if (!VKA_ENV("DM_VK_RETIRE_DEAD_IMAGES", 0)) return;
+    if (!VKA_ENV("DM_VK_RETIRE_DEAD_IMAGES", 1)) return;
     static uint64_t seen, checked; static int retry;
     uint64_t frame = vka_frame(), fin = nvn_pool_fin();
     if (!vkrt_due(frame, fin, seen, checked, retry)) return;
@@ -2118,7 +2119,7 @@ static vka_img *level_child(const tex_t *t, const vka_fmt *f) {
 #include "vka_resscale.inc"   // PEANUTS: resolution scale (DM_RES_SCALE)
 
 void vka_rpx_read(const void *im);   // vka_draw.c (286 item 9a)
-static int pu_on(void) { return VKA_ENV("DM_VK_TEX_PREUPLOAD", 0) != 0; }   // EVOLVED: 286 item 2 (vka_preup.inc)
+static int pu_on(void) { return VKA_ENV("DM_VK_TEX_PREUPLOAD", 0) != 0; }   // EVOLVED: 286 item 2 (vka_preup.inc; opt-in, pooled + batched)
 #include "vka_preup.inc"   // EVOLVED: 286 item 2 — pre-uploads (the vk-preup thread)
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
     if (!t || !t->serial || !vka_ok()) return NULL;
@@ -3377,18 +3378,23 @@ int vka_tex_id_ds_planes(int id) {
     pthread_mutex_unlock(&g_tmu);
     return r;
 }
-typedef struct { int id; uint8_t dim; uint32_t ver, gen; vka_img *im; VkImageView v; } vmemo;
-static vmemo g_vm[2048]; static struct { int id; uint32_t ver; VkSampler s; } g_sm[512];
-static inline vmemo *vm_slot(int id, uint8_t dim) { return &g_vm[((unsigned)id * 7u + dim) & 2047]; }
-static inline int vm_hit(const vmemo *m, int id, uint8_t dim) {
-    return m->id == id && m->dim == dim && g_tver && m->ver == atomic_load_explicit(&g_tver[id], memory_order_acquire) && m->gen == atomic_load_explicit(&g_tgen, memory_order_acquire) && !in_fb(m->im);
+#include "vka_vmemo.h"
+static vm_tab g_vm; static struct { int id; uint32_t ver; VkSampler s; } g_sm[512];
+static inline int vm_ways(void) { return vm_ways_clamp((int)VKA_ENV("DM_VK_TEX_MEMO_WAYS", VM_WAYS)); }
+static inline vm_ent *vm_get(int id, uint8_t dim) {
+    if (!g_tver) return NULL;
+    uint32_t ver = atomic_load_explicit(&g_tver[id], memory_order_acquire);
+    uint32_t gen = atomic_load_explicit(&g_tgen, memory_order_acquire);
+    vm_ent *m = vm_lookup(&g_vm, id, dim, ver, gen, vm_ways());
+    return m && !in_fb((vka_img *)m->im) ? m : NULL;
 }
 int vka_tex_id_in_pass_rec(int id, uint8_t dim) {
     if (!g_nfb || id <= 0) return 0;
-    if (id < (1 << 20) && VKA_ENV("DM_VK_TEX_MEMO", 1)) {
-        const vmemo *m = vm_slot(id, dim);
-        if (m->id == id && m->dim == dim && g_tver && m->ver == atomic_load_explicit(&g_tver[id], memory_order_acquire) && m->gen == atomic_load_explicit(&g_tgen, memory_order_acquire) && m->im)
-            return in_fb(m->im) ? (m->im->f.kind >= 3 ? 2 : 1) : 0;
+    if (id < (1 << 20) && VKA_ENV("DM_VK_TEX_MEMO", 1) && g_tver) {
+        uint32_t ver = atomic_load_explicit(&g_tver[id], memory_order_acquire);
+        uint32_t gen = atomic_load_explicit(&g_tgen, memory_order_acquire);
+        vm_ent *m = vm_lookup(&g_vm, id, dim, ver, gen, vm_ways());
+        if (m && m->im) { vka_img *im = (vka_img *)m->im; return in_fb(im) ? (im->f.kind >= 3 ? 2 : 1) : 0; }
     }
     return vka_tex_id_in_pass(id);
 }
@@ -3474,7 +3480,7 @@ static VkImageView storage_view_rec2(int id, VkCommandBuffer cb, uint8_t dim, in
         pthread_mutex_unlock(&g_tmu);
         if (wbf_view_writes(storage) && !live->is_video) vka_img_written(live);
         if (slot) {   // 287 item 7 — DM_VK_SLOT_MEMO (live; default 1): this ID's slot already holds this key's view: nothing to do (vka_slotmemo.h)
-            uint64_t sk = k.h1 ^ (k.h2 * 31) ^ k.im ^ (k.serial << 1), s0 = now_ns(); int memo = VKA_ENV("DM_VK_SLOT_MEMO", 0) != 0;
+            uint64_t sk = k.h1 ^ (k.h2 * 31) ^ k.im ^ (k.serial << 1), s0 = now_ns(); int memo = VKA_ENV("DM_VK_SLOT_MEMO", 1) != 0;
             if (memo && sm_hit(&g_slm, (uint32_t)id, sk)) { atomic_fetch_add(&g_sm_skip, 1); atomic_fetch_add(&g_sm_ns[0], now_ns() - s0); slot = 0; }
             else { slot_refresh_rec(id, &e, live, v); if (memo) sm_put(&g_slm, (uint32_t)id, sk); atomic_fetch_add(&g_sm_full, 1); atomic_fetch_add(&g_sm_ns[1], now_ns() - s0); }
         }
@@ -3497,31 +3503,51 @@ void vka_tex_vs2_line(char *b, size_t n) {   // vka_draw.c, once a window (and s
     int used = 0, sets = 0; for (int s = 0; s < VS2_SETS; s++) { int u = 0; for (int w = 0; w < VS2_WAYS; w++) u += g_vs2.e[s * VS2_WAYS + w].valid; used += u; sets += u > 0; }
     memset(g_vs2_n, 0, sizeof g_vs2_n); memset(g_vs2_ns, 0, sizeof g_vs2_ns); g_vs2_slot = 0; g_vs2.evictions = 0; g_vs2.puts = 0; pthread_mutex_unlock(&g_tmu);
     uint64_t ssk = atomic_exchange(&g_sm_skip, 0), sfu = atomic_exchange(&g_sm_full, 0), sn0 = atomic_exchange(&g_sm_ns[0], 0), sn1 = atomic_exchange(&g_sm_ns[1], 0);
-    size_t o = (size_t)snprintf(b, n, "slot memo (DM_VK_SLOT_MEMO=%d): slot writes avoided %llu (%.2f us each), refreshed %llu (%.2f us each); ", (int)VKA_ENV("DM_VK_SLOT_MEMO", 0),
+    size_t o = (size_t)snprintf(b, n, "slot memo (DM_VK_SLOT_MEMO=%d): slot writes avoided %llu (%.2f us each), refreshed %llu (%.2f us each); ", (int)VKA_ENV("DM_VK_SLOT_MEMO", 1),
                                 (unsigned long long)ssk, ssk ? sn0 / 1e3 / ssk : 0.0, (unsigned long long)sfu, sfu ? sn1 / 1e3 / sfu : 0.0); b += o < n ? o : n; n -= o < n ? o : n;   // (287 item 7)
     snprintf(b, n, "storage view memo by image (DM_VK_STORAGE_VIEW_MEMO=2): hit %.1f %% (%llu of %llu), %.2f us a hit, %.2f us a miss; pool slots written on a hit (a new texture ID) %llu; "
              "evictions %llu, puts %llu; entries %d of %d in %d sets of %d", h + mi ? 100.0 * h / (double)(h + mi) : 0.0, (unsigned long long)h, (unsigned long long)(h + mi), h ? hn / 1e3 / h : 0.0, mi ? mn / 1e3 / mi : 0.0,
              (unsigned long long)sl, (unsigned long long)ev, (unsigned long long)pu, used, VS2_WAYS * VS2_SETS, sets, VS2_SETS);
 }
+static inline void vm_stamp_hit(vm_ent *m) {
+    vka_img *im = (vka_img *)m->im;
+    if (!im) return;
+    uint64_t f = vka_frame(), fn = vka_fence_last();
+    if (m->stamp_frame != f || m->stamp_fence != fn) {
+        im->last_frame = f; im->last_fence = fn;
+        m->stamp_frame = f; m->stamp_fence = fn;
+    }
+    if (vka_rpx_active()) vka_rpx_read(im);
+}
 VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout) {
     if (layout) *layout = VK_IMAGE_LAYOUT_GENERAL;
-    int svm = (int)VKA_ENV("DM_VK_STORAGE_VIEW_MEMO", 2);
-    if (storage && (storage & VKA_VIEW_STORAGE) && id > 0 && id < (1 << 20) && VKA_ENV("DM_VK_TEX_MEMO", 1) && svm == 2) return storage_view_rec2(id, cb, dim, storage);   // (286 item 5)
-    if (storage && (storage & VKA_VIEW_STORAGE) && id > 0 && id < (1 << 20) && VKA_ENV("DM_VK_TEX_MEMO", 1) && svm) return storage_view_rec(id, cb, dim, storage);   // (283: the key renamed from DM_VK_TEX_MEMO_STORAGE)
+    if (storage && (storage & VKA_VIEW_STORAGE) && id > 0 && id < (1 << 20) && VKA_ENV("DM_VK_TEX_MEMO", 1)) {
+        int svm = (int)VKA_ENV("DM_VK_STORAGE_VIEW_MEMO", 2);
+        if (svm == 2) return storage_view_rec2(id, cb, dim, storage);   // (286 item 5)
+        if (svm) return storage_view_rec(id, cb, dim, storage);   // (283: the key renamed from DM_VK_TEX_MEMO_STORAGE)
+    }
     if (storage || id <= 0 || id >= (1 << 20) || !VKA_ENV("DM_VK_TEX_MEMO", 1)) return id_view(id, cb, dim, storage, NULL, VK_FORMAT_UNDEFINED);
-    vmemo *m = vm_slot(id, dim);
-    if (vm_hit(m, id, dim)) {
-        if (m->im) { m->im->last_frame = vka_frame(); m->im->last_fence = vka_fence_last(); vka_rpx_read(m->im); }   // (286 item 9a)
-        return m->v;
+    vm_ent *m = vm_get(id, dim);
+    if (m) {
+        vm_stamp_hit(m);
+        return (VkImageView)(uintptr_t)m->v;
     }
     uint32_t gen = atomic_load_explicit(&g_tgen, memory_order_acquire), ver = g_tver ? atomic_load_explicit(&g_tver[id], memory_order_acquire) : 0;
     vka_img *im = NULL; VkImageView v = id_view(id, cb, dim, 0, &im, VK_FORMAT_UNDEFINED);
-    if (im) { im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); vka_rpx_read(im); }   // (286 item 9a)
-    if (v && im && g_tver && !in_fb(im)) *m = (vmemo){id, dim, ver, gen, im, v};
+    if (im) { im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); if (vka_rpx_active()) vka_rpx_read(im); }   // (286 item 9a)
+    if (v && im && g_tver && !in_fb(im)) vm_store(&g_vm, id, dim, ver, gen, im, (uint64_t)(uintptr_t)v, vm_ways());
     return v;
 }
+int vka_tex_id_probe_rec(int id, uint8_t dim, VkImageView *out_view) {
+    if (id <= 0 || id >= (1 << 20) || !VKA_ENV("DM_VK_TEX_MEMO", 1) || vka_tex_id_is_buffer(id)) return 0;
+    vm_ent *m = vm_get(id, dim);
+    if (!m || !m->v) return 0;
+    vm_stamp_hit(m);
+    if (out_view) *out_view = (VkImageView)(uintptr_t)m->v;
+    return 1;
+}
 int vka_tex_id_pending_rec(int id, uint8_t dim) {   // 0 at once when the memo holds the ID (its image was made)
-    if (id > 0 && id < (1 << 20) && VKA_ENV("DM_VK_TEX_MEMO", 1) && vm_hit(vm_slot(id, dim), id, dim)) return 0;
+    if (id > 0 && id < (1 << 20) && VKA_ENV("DM_VK_TEX_MEMO", 1) && vm_get(id, dim)) return 0;
     return vka_tex_id_pending(id);
 }
 VkSampler vka_samp_id_rec(int id) {

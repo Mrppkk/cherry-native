@@ -528,6 +528,8 @@ VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int sto
 VkFormat vka_tex_id_vkfmt(int id);   // the format texture ID id is viewed in, not its (possibly shared) image's (vka_tex.c)
 VkImageView vka_tex_id_view_bits(int id, VkCommandBuffer cb, VkImageLayout *layout);   // a storage view of its image as R32_UINT (4-byte texels), not written into the bindless table (vka_tex.c)
 int vka_tex_id_pending_rec(int id, uint8_t dim);
+int vka_tex_id_probe_rec(int id, uint8_t dim, VkImageView *out_view);   // fast combined non-buffer + memo probe for make_images/bind_sets (1 = hit with stamped view)
+int vka_rpx_active(void);   // vka_draw.c: 1 when DM_VK_REPASS_DIAG is collecting pass reads
 int vka_tex_id_storage_pending(int id);            // texture ID id's image exists without storage use and would be remade with it at its next storage binding (a draw ends its pass first)
 int vka_tex_id_class(int id);                       // the numeric class of texture ID id's view format: 1 uint, 2 sint, 0 other
 int vka_tex_id_class_rec(int id);                   // the same, memoized for the recording thread (by the ID's registration version)
@@ -618,6 +620,9 @@ VkPipeline vka_cs_pipeline_frame(vka_shader *cs, const vka_layout *lay);   // a 
 VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, uint64_t umask, uint64_t smask);   // with vka_shader_img_module's module; VK_NULL_HANDLE = none (then the base one)
 void vka_pso_save(int force);         // the VkPipelineCache and the prewarm list to the app's files (DM_TEMP): due DM_VK_PCACHE_SAVE_S after the last save, on the saver thread; force 1 = now, on the caller's; 2 = after a slow pipeline (due DM_VK_PCACHE_SAVE_SLOW_S)
 void vka_pso_waits(uint64_t *save_ns, uint64_t *pw_wait_ns);   // cumulative: time saving the cache (saver thread), the frame path's waits for a prewarm thread making the same pipeline
+void vka_pso_cov_line(char *out, size_t n);   // prewarm coverage and adaptive history status for [m] psocov:
+void vka_cpu_pin_bg(void);   // pin background compiler threads (vk-psopt/vk-psoasync/vk-prewarm) off the prime cluster (DM_VK_COMPILER_BG_CORES)
+int vka_low_ram(void);       // 1 when MemTotal <= 12 GiB and low-RAM profile keys apply (vka_tex.c)
 double vka_gpu_span_ms(uint64_t f);   // frame f's submissions from first part's start to last part's end (vka_exec.c); -1 = not in yet
 
 // ---------- Draws and dispatches (vka_draw.c) ----------

@@ -1634,7 +1634,8 @@ void vka_compat_system_driver(void) {
     else VLOG("driver caps: not a Qualcomm proprietary driver (%#x): the compatibility paths are not needed", dv);
     static const char *const keys[][2] = {{"DM_VK_RP_SCOPE", "scoped render-pass barriers"}, {"DM_VK_BAR_DEDUP", "barrier dedup"}, {"DM_VK_DISP_DESC_CACHE", "dispatch descriptor cache"},
         {"DM_VK_DISP_STAMP", "dispatch stamps"}, {"DM_VK_SUBMIT_MERGE", "submission merge"}, {"DM_VK_FLOW_REORDER", "flow reorder"}, {"DM_VK_DRAW_CACHE", "draw cache"},
-        {"DM_VK_VRS", "fragment shading rate (pass)"}, {"DM_VK_OOT_HOTPASS_VRS", "fragment shading rate (hot pipelines)"}, {"DM_VK_DRV_STAMP", "driver segment stamps"}};
+        {"DM_VK_VRS", "fragment shading rate (pass)"}, {"DM_VK_OOT_HOTPASS_VRS", "fragment shading rate (hot pipelines)"}, {"DM_VK_DRV_STAMP", "driver segment stamps"},
+        {"DM_VK_PUSH_DELTA", "partial push descriptors"}};
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
         const char *v = getenv(keys[i][0]);
         if (!g_compat) { VLOG("driver caps: %s %s (%s)", keys[i][1], v && *v ? (atoi(v) ? "on" : "off") : "default", qcom ? "891.x: no compatibility path" : "DM_VK_COMPAT_SYSTEM_DRIVER=0"); continue; }

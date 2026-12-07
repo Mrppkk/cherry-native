@@ -201,11 +201,11 @@ void vka_m_submitters_line(char *b, size_t n) {
     int tid[BC_N]; uint64_t c[BC_N], tot = 0;
     for (int i = 0; i < BC_N; i++) { tid[i] = atomic_load(&g_bc_tid[i]); c[i] = atomic_exchange(&g_bc_cnt[i], 0); tot += c[i]; }
     int o3[3] = {-1, -1, -1}; for (int i = 0; i < BC_N; i++) if (tid[i] && c[i]) for (int k = 0; k < 3; k++) if (o3[k] < 0 || c[i] > c[o3[k]]) { for (int m = 2; m > k; m--) o3[m] = o3[m - 1]; o3[k] = i; break; }
-    int on = VKA_ENV("DM_GAME_THREAD_BIG", 0), cur = atomic_load(&g_bc_pinned); uint64_t cur_n = 0; for (int i = 0; i < BC_N; i++) if (tid[i] == cur) cur_n = c[i];
+    static int mf[32], nmf = -1, multi_fast = 0; static uint32_t g; static int r = -1;
+    if (nmf < 0) { nmf = 0; for (int k = 0; k < 32; k++) { mf[k] = cpu_maxf(k); if (mf[k] > 0) nmf = k + 1; } bc_pick(mf, nmf, &g, &r); multi_fast = bc_has_multi_fast(mf, nmf); g_bc_mask = g; g_bc_replay = r; }
+    int on = VKA_ENV("DM_GAME_THREAD_BIG", multi_fast), cur = atomic_load(&g_bc_pinned); uint64_t cur_n = 0; for (int i = 0; i < BC_N; i++) if (tid[i] == cur) cur_n = c[i];
     char act[220] = "";
     if (on && o3[0] >= 0) {
-        static int mf[32], nmf = -1; static uint32_t g; static int r = -1;
-        if (nmf < 0) { nmf = 0; for (int k = 0; k < 32; k++) { mf[k] = cpu_maxf(k); if (mf[k] > 0) nmf = k + 1; } bc_pick(mf, nmf, &g, &r); g_bc_mask = g; g_bc_replay = r; }
         int want = bc_choose(cur, tid[o3[0]], c[o3[0]], cur_n, &g_bc_streak);
         if (g && want != cur) {
             if (cur) aff_set_mask(cur, 0xffffffffu);   // (the thread left: every core again)
@@ -438,12 +438,12 @@ static void ft_note(double ms, uint64_t at) {
 }
 static int ft_cmp(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
 static double ft_pct(const float *s, int n, int p) { if (!n) return 0; int i = (int)((double)p / 100.0 * (n - 1) + 0.5); return s[i < n ? i : n - 1]; }
-static void ft_window(double *p50, double *p95, double *p99, double *worst, int *n, int *o33, int *o16) {
+static void ft_window(double *p50, double *p95, double *p99, double *worst, int *n, int *o33, int *o22, int *o16) {
     static float s[FT_W];
     pthread_mutex_lock(&g_ft_mu); int k = g_ft_wn; memcpy(s, g_ft_w, sizeof(float) * (size_t)k); g_ft_wn = 0; pthread_mutex_unlock(&g_ft_mu);
     qsort(s, (size_t)k, sizeof *s, ft_cmp);
-    *n = k; *p50 = ft_pct(s, k, 50); *p95 = ft_pct(s, k, 95); *p99 = ft_pct(s, k, 99); *worst = k ? s[k - 1] : 0; *o33 = *o16 = 0;
-    for (int i = 0; i < k; i++) { if (s[i] > 33.3f) (*o33)++; if (s[i] > 16.7f) (*o16)++; }
+    *n = k; *p50 = ft_pct(s, k, 50); *p95 = ft_pct(s, k, 95); *p99 = ft_pct(s, k, 99); *worst = k ? s[k - 1] : 0; *o33 = *o22 = *o16 = 0;
+    for (int i = 0; i < k; i++) { if (s[i] > 33.3f) (*o33)++; if (s[i] > 22.2f) (*o22)++; if (s[i] > 16.7f) (*o16)++; }
 }
 void vka_frame_p50(double *p50) {   // EVOLVED: 276 item 7 â€” the last second's median frame time
     float s[FT_R]; int k = 0; uint64_t now = now_ns();
@@ -595,7 +595,8 @@ static void m_lines(double nf) {
         void vka_m_latency_line(char *b, size_t n), vka_m_frames_line(char *b, size_t n);   // (288 part B)
         vka_m_latency_line(b, sizeof b); VLOG("[m] latency: %s", b); vka_m_frames_line(b, sizeof b); VLOG("[m] frames: %s", b);
         void vka_m_maps_line(char *b, size_t n); vka_m_maps_line(b, sizeof b); VLOG("[m] maps: %s", b);   // (287 item 2)
-        vka_m_submitters_line(b, sizeof b); VLOG("[m] submitters: %s", b); }   // (287 item 5)
+        vka_m_submitters_line(b, sizeof b); VLOG("[m] submitters: %s", b);
+        vka_pso_cov_line(b, sizeof b); VLOG("[m] psocov: %s", b); }   // prewarm coverage & adaptive history
     {   // EVOLVED: 285 section C â€” the new diagnostics, one line each a window (barriertime before vka_m6_take clears the sites' counts)
         char b[1400];
         void vka_m12_barriertime(char *b, size_t nb, double frames); vka_m12_barriertime(b, sizeof b, f); VLOG("[m] barriertime: %s", b);
@@ -723,6 +724,19 @@ int vka_cpu_mid(void) {
         for (int c = 0; c < 16; c++) { int v = cpu_maxf(c); if (c != prime && v < bf && v > mf) mf = v; }
         for (int c = 15; c >= 0 && mf > 0; c--) if (cpu_maxf(c) == mf) { mid = c; break; } }
     return mid;
+}
+static uint32_t g_bg_mask;
+static void bg_mask_init(void) {
+    int mf[32], nmf = 0;
+    for (int c = 0; c < 32; c++) { mf[c] = cpu_maxf(c); if (mf[c] > 0) nmf = c + 1; }
+    g_bg_mask = bc_bg_mask(mf, nmf);
+    if (g_bg_mask) VLOG("compiler bg cores (DM_VK_COMPILER_BG_CORES=1): background compilers pinned to non-prime cpus %#x", g_bg_mask);
+}
+void vka_cpu_pin_bg(void) {
+    if (!VKA_ENV("DM_VK_COMPILER_BG_CORES", 1)) return;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, bg_mask_init);
+    if (g_bg_mask) aff_set_mask(0, g_bg_mask);
 }
 static void fast_cores(int rt, int et, double rms, double rw, double ems, double ew) {
     static int prime = -2, mid = -1, on_was; static cpu_set_t r_old, e_old; static int r_saved, e_saved, r_tid, e_tid;
@@ -888,8 +902,8 @@ static void pace_tick(double period_s) {
         uint64_t vka_parts_cut(void); static uint64_t pc0, qn0; uint64_t pc = vka_parts_cut(), ql, qc, qn; vka_submit_stats(&ql, &qc, &qn);
         if (nf) VLOG("pace parts up to frame %llu: parts per frame: %.1f (%.1f cut by the draw count)", (unsigned long long)f, (qn - qn0) / nf, (pc - pc0) / nf);
         pc0 = pc; qn0 = qn;
-        double p50, p95, p99, worst; int n, o33, o16; ft_window(&p50, &p95, &p99, &worst, &n, &o33, &o16);
-        if (n) VLOG("frame times up to frame %llu: p50 %.1f ms, p95 %.1f, p99 %.1f, worst %.1f; %d of %d frames over 33.3 ms, %d over 16.7 ms", (unsigned long long)f, p50, p95, p99, worst, o33, n, o16);
+        double p50, p95, p99, worst; int n, o33, o22, o16; ft_window(&p50, &p95, &p99, &worst, &n, &o33, &o22, &o16);
+        if (n) VLOG("frame times up to frame %llu: p50 %.1f ms, p95 %.1f, p99 %.1f, worst %.1f; %d of %d frames over 33.3 ms, %d over 22.2 ms, %d over 16.7 ms", (unsigned long long)f, p50, p95, p99, worst, o33, n, o22, o16);
     }
     {   // EVOLVED: 271 â€” the measurement line: what an A/B on the phone has to state with each frame-time sample (docs/evolved/271-report.md "Measuring")
         double g50 = vkpace_pct(P.gpu_us, P.ng, 50), g95 = vkpace_pct(P.gpu_us, P.ng, 95);

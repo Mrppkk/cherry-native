@@ -121,6 +121,10 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_nvn_levelof
 	$(B)/t_android_pckeep
 	$(B)/t_android_pwlist
+	$(B)/t_android_pwhist
+	$(B)/t_android_pmode
+	$(B)/t_android_preup_pool
+	$(B)/t_android_vmemo
 	$(B)/t_android_fmtlist
 	$(B)/t_android_place
 	$(B)/t_android_ovl
@@ -576,6 +580,22 @@ $(B)/t_android_pckeep: t_android_pckeep.c $(VKA)/vka_pckeep.h | $(B)
 # The prewarm list's records and the profiles' seed lists (vka_pwlist.h; vka_pso.c pw_*): a seed of another key layout fails here, not silently on the phone
 $(B)/t_android_pwlist: t_android_pwlist.c $(VKA)/vka_pwlist.h $(VKA)/vka_gkey.h $(wildcard ../../games/*/vk_prewarm.bin) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -DGAMES_DIR='"$(abspath ../../games)"' -o $@ t_android_pwlist.c
+# Adaptive prewarm history sidecar (vka_pwhist.h; vka_pso.c DM_VK_PREWARM_ADAPT)
+run: $(B)/t_android_pwhist
+$(B)/t_android_pwhist: t_android_pwhist.c $(VKA)/vka_pwhist.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_pwhist.c
+# Controlled present-mode selection (vka_pmode.h; vka_present.c DM_VK_PRESENT_MODE)
+run: $(B)/t_android_pmode
+$(B)/t_android_pmode: t_android_pmode.c $(VKA)/vka_pmode.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_pmode.c
+# Pre-upload staging buffer pool (vka_preup_pool.h; vka_preup.inc DM_VK_PREUP_POOL)
+run: $(B)/t_android_preup_pool
+$(B)/t_android_preup_pool: t_android_preup_pool.c $(VKA)/vka_preup_pool.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_preup_pool.c
+# 4-way set-associative draw-path texture view memo (vka_vmemo.h; vka_tex.c DM_VK_TEX_MEMO_WAYS)
+run: $(B)/t_android_vmemo
+$(B)/t_android_vmemo: t_android_vmemo.c $(VKA)/vka_vmemo.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_vmemo.c
 # An image's format list (vka_fmtlist.h; vka_tex.c img_create, img_lists, img_storage_upgrade)
 $(B)/t_android_fmtlist: t_android_fmtlist.c $(VKA)/vka_fmtlist.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_fmtlist.c
