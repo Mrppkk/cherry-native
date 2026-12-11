@@ -137,6 +137,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cherry-native-opt-mkw-apk
-          path: android/app/out/nxnative-android-opt.apk
+          path: android/app/out/*.apk
           if-no-files-found: error
           retention-days: 14
