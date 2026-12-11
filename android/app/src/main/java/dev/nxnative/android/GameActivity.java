@@ -997,6 +997,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         { String pr = Prefs.of(this).getString(Prefs.gameKey(GameDisplay.K_PROFILE, id), null); if (pr != null) env.add("DM_VK_PRESET=" + pr); }
         int ramLevel = Prefs.ramSaverLevel(this, id);   // 0 off, 1 RAM saver, 2 Strong (the host reads DM_VK_RAM_SAVER=2 for the finest two texture levels left out, a sixth of RAM for the texture cache, one background compile at a time)
         if (ramLevel > 0) env.add("DM_VK_RAM_SAVER=1");   // 341: Asterwake's one RAM saver (70% of MemTotal for the process)
+        else env.add("DM_VK_RAM_SAVER=0");   // explicit UI off overrides <=12 GiB default
         if (Prefs.of(this).getBoolean(Prefs.gameKey("predict_pipelines", id), false)) env.add("DM_VK_PREDICT=1");
         { int td = Prefs.of(this).getInt(Prefs.gameKey("tex_detail", id), -1);   // 341: Texture detail (Full / Softer / Softest; unset: the profile's tex_soft)
           if (td == 0) env.add("DM_VK_TEX_SOFT=0"); else if (td > 0) { env.add("DM_VK_TEX_SOFT=1"); env.add("DM_VK_TEX_SOFT_LEVELS=" + (td >= 2 ? 2 : 1)); } }   // 341: Predict unseen pipelines (Asterwake; the Zelda presets turn it on)   // Game settings › RAM saver: texture pools in a file in TMPDIR, the cache folder (vka_mem.c "File-backed pools"); lines of env.txt or the game's own come later and win
