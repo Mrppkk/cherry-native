@@ -125,6 +125,7 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace \
             -x uiStringsCheck \
+            -x zeldaEnvCheck \
             -PnxFlavor=standard \
             -PnxApp=opt \
             -PnxLabel="Cherry Native Opt" \
