@@ -331,6 +331,7 @@
     X(DM_VK_PREPARE_SHOW_MS,     1000, live, pso, "", 0, "=<ms>: how long the boot hold must run before the host reports it to the launcher...") \
     X(DM_VK_PREPARE_SLOTS,       VKS_AT_USE, live, pso, "", 0, "=<n>: background compiles at once during the boot hold (DM_VK_PREPARE), when more than DM_VK_PSO_SLOTS's own;...") \
     X(DM_VK_PRESENT_GATE_WAIT,   VKS_AT_USE, live, present, "", 0, "=<ms> (30 on Turnip, 150 there with DM_VK_RC_GPU=1, else 0): the longest a present waits until no gate is pending, so its copy is not held back in the driver's...") \
+    X(DM_VK_PRESENT_MODE,        VKS_AT_USE, restart, present, "", 0, "=auto|fifo|mailbox|fifo_relaxed|immediate: swapchain present mode (auto picks MAILBOX at >=45 fps or uncapped when offered, else FIFO).") \
     X(DM_VK_PRESENT_NEAREST,     0, live, present, "", 0, "1: the picture is scaled to the window with nearest neighbor instead of smooth filtering; the launcher's...") \
     X(DM_VK_PRESENT_OWNFMT,      1, live, present, "", 0, "0: makes the present read a window texture that shares its image with another format in the image's format...") \
     X(DM_VK_GATE_SYNC_OPENS,     0, live, sync, "", 0, "1: the game's own SyncWait on a gated submission opens that gate after DM_VK_GATE_CPU_MS, as before 2026-12-06 (Ocarina of Time's blinking vegetation)") \
