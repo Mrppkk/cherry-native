@@ -1887,7 +1887,7 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     int c = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
     size_t words = 2 + 4 * (size_t)g_w.n;
     if (V.replay_hot && g_pd[c].n == words && g_pd[c].w[0] == (uint64_t)layout) {
-        int same_bindings = 1, changed = 0, delta = VKA_ENV("DM_VK_PUSH_DELTA", 0);
+        int same_bindings = 1, changed = 0, delta = VKA_ENV("DM_VK_PUSH_DELTA", !V.qcom_old);
         g_dwn = 0;
         for (uint32_t i = 0; i < g_w.n; i++) {
             const VkWriteDescriptorSet *w = &g_w.w[i];
@@ -1923,7 +1923,7 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     // only those are pushed. Vulkan lets push descriptors be updated incrementally; the others stay as the last push left them (until the set is disturbed: a new command
     // buffer or part, a set bound in its place, which forget g_pd)
     g_dwn = 0;
-    if (VKA_ENV("DM_VK_PUSH_DELTA", 0) && g_pd[c].n == k && g_pd[c].w[0] == buf[0] && g_pd[c].w[1] == buf[1]) {
+    if (VKA_ENV("DM_VK_PUSH_DELTA", !V.qcom_old) && g_pd[c].n == k && g_pd[c].w[0] == buf[0] && g_pd[c].w[1] == buf[1]) {
         int ok = 1;
         for (uint32_t i = 0; i < g_w.n && ok; i++) {
             const uint64_t *a = g_pd[c].w + 2 + 4 * (size_t)i, *b = buf + 2 + 4 * (size_t)i;
