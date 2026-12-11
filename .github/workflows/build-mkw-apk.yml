@@ -1,0 +1,137 @@
+name: Build MKW Optimization APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - opt/cherry-android-pipeline
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-mkw-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: C11 Android Vulkan unit tests (ASan + UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and run vk_android unit tests
+        run: |
+          set -euo pipefail
+          tests=(
+            t_android_pmode
+            t_android_bigcore
+            t_android_pwlist
+            t_android_lowram
+            t_android_texlimit
+            t_android_psogate
+            t_android_qsched
+            t_android_fileback
+            t_android_gmem_merge
+          )
+          targets=()
+          for t in "${tests[@]}"; do
+            targets+=("build/$t")
+          done
+          make -C dm/host/tests -j"$(nproc)" "${targets[@]}"
+          for t in "${tests[@]}"; do
+            echo "::group::$t"
+            "dm/host/tests/build/$t"
+            echo "::endgroup::"
+          done
+
+  build-apk:
+    name: Build Android APK (All Games - Side-by-Side Opt)
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python build deps (fonttools)
+        run: python3 -m pip install --quiet fonttools
+
+      - name: Install Android SDK components (API 36, CMake 3.22.1, NDK 28.2.13676358)
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "cmake;3.22.1" \
+            "ndk;28.2.13676358"
+
+      - name: Extract native packer stage from official cherry-v1.1.3-347 APK
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/stage"
+          mkdir -p "$STAGE/lib" "$STAGE/python" "$RUNNER_TEMP/apk_extract"
+          curl -fSL --retry 3 -o "$RUNNER_TEMP/base.apk" \
+            "https://github.com/skoghostz/cherry-native/releases/download/cherry-v1.1.3-347/CherryNative-1.1.3-347-standard-android13.apk"
+          unzip -q -o "$RUNNER_TEMP/base.apk" "lib/arm64-v8a/*.so" "assets/pack/python.zip" -d "$RUNNER_TEMP/apk_extract"
+          for so in \
+            libpython3.14.so \
+            libnxpack.so \
+            libzbicdec.so \
+            libcra.so \
+            libdmsh_xlate.so \
+            libSPIRV-Tools-shared.so \
+            libdmsh_xlate_s1.so \
+            libdmsh_spvn.so \
+            libdmsh_rwspin.so \
+            libunoodle.so; do
+            cp "$RUNNER_TEMP/apk_extract/lib/arm64-v8a/$so" "$STAGE/lib/$so"
+          done
+          unzip -q -o "$RUNNER_TEMP/apk_extract/assets/pack/python.zip" -d "$STAGE/python"
+          rm -rf "$RUNNER_TEMP/base.apk" "$RUNNER_TEMP/apk_extract"
+          python3 dm/gfx/tools/xlate_tree.py --check-lib "$STAGE/lib/libdmsh_xlate.so"
+          python3 s1/dm/gfx/tools/xlate_tree.py --check-lib "$STAGE/lib/libdmsh_xlate_s1.so"
+
+      - name: Restore persistent debug keystore for in-place APK updates
+        env:
+          OPT_DEBUG_KEYSTORE_B64: ${{ secrets.OPT_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$OPT_DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$OPT_DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            ls -lh "$HOME/.android/debug.keystore"
+          fi
+
+      - name: Build side-by-side All-Games optimization APK
+        working-directory: android/app
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace \
+            -x uiStringsCheck \
+            -PnxFlavor=standard \
+            -PnxApp=opt \
+            -PnxLabel="Cherry Native Opt" \
+            -PnxPackStage="$RUNNER_TEMP/stage" \
+            apk
+          ls -lh out/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cherry-native-opt-mkw-apk
+          path: android/app/out/nxnative-android-opt.apk
+          if-no-files-found: error
+          retention-days: 14
