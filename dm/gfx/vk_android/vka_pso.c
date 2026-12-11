@@ -16,6 +16,7 @@
 #include "vka_psoguard.h"
 #include "vka_libsahead.h"
 #include "vka_predict.h"
+#include "vka_bigcore.h"
 #include "vk_prewarm_seed.h"   // the profile's seed list (dm/games/<id>/vk_prewarm.bin; dm/games/game.py seed): dm_vk_prewarm_seed, dm_vk_prewarm_seed_len (0: none)
 #include "../nvn/nvn_mtl.h"
 #include <stdlib.h>
@@ -25,12 +26,38 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sched.h>
 #include <errno.h>
 #include <time.h>
 #include <malloc.h>
 #include <dirent.h>
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+// Pin background compiler threads (vk-psopt, vk-prewarm, vk-psoasync) off prime cores so they never preempt vk-replay or the main game thread.
+static void pso_pin_bg(void) {
+    if (!VKA_ENV("DM_VK_COMPILER_BG_CORES", 1)) return;
+    static uint32_t bg_mask;
+    static int probed;
+    if (!__atomic_load_n(&probed, __ATOMIC_ACQUIRE)) {
+        int maxf[32]; int n = 0;
+        for (int c = 0; c < 32; c++) {
+            char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+            FILE *f = fopen(p, "r"); int khz = -1;
+            if (f) { if (fscanf(f, "%d", &khz) != 1) khz = -1; fclose(f); }
+            if (khz <= 0) break;
+            maxf[n++] = khz;
+        }
+        uint32_t m = bc_bg_mask(maxf, n);
+        __atomic_store_n(&bg_mask, m, __ATOMIC_RELAXED);
+        __atomic_store_n(&probed, 1, __ATOMIC_RELEASE);
+        if (m) VLOGQ(pso, "DM_VK_COMPILER_BG_CORES=1: pinning background compilers to non-prime mask %#x", m);
+    }
+    uint32_t m = __atomic_load_n(&bg_mask, __ATOMIC_RELAXED);
+    if (!m) return;
+    cpu_set_t cs; CPU_ZERO(&cs);
+    for (int c = 0; c < 32; c++) if (m & (1u << c)) CPU_SET(c, &cs);
+    sched_setaffinity(0, sizeof cs, &cs);
+}
 // Suspend (mtl_drain, the app going to the background): the prewarm and optimizer threads stop between pipelines until the game submits again (vka_pso_pause(0) at the next
 // submission), so a backgrounded app does not keep compiling on the CPU for minutes
 static _Atomic int g_pso_paused;
@@ -1286,6 +1313,7 @@ static void *opt_main(void *a) {
     // the priority of the thread that queued its first job: nice 10 when that was an asynchronous thread, but the replay thread's -8 without DM_VK_PSO_ASYNC (the default),
     // so every optimized compile (60-130 ms each on Turnip) competed with the recording and the game's threads for a core
     setpriority(PRIO_PROCESS, 0, 10);
+    pso_pin_bg();
     for (;;) {
         pause_point();
         pthread_mutex_lock(&g_opt_mu);
@@ -2167,6 +2195,7 @@ static void *pw_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-prewarm"); vka_fp_host("vk-prewarm");
     pc_open();   // wait until pw_start has published the actual number of workers
     setpriority(PRIO_PROCESS, 0, 10);   // this thread (Linux: per-thread nice), under the game's threads
+    pso_pin_bg();
     uint32_t n = g_pw_target, nm = g_pw_mesh, me = atomic_fetch_add(&g_pw_tix, 1);
     const size_t *offs = g_pw_order;
     // Every thread but the first waits while the phone has less than DM_VK_PREWARM_MEM_MB (default 2048) available: compiles take the driver hundreds of MB each, and
@@ -2451,6 +2480,7 @@ static int ps_obtain(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], cons
 static void *as_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-psoasync"); vka_fp_host("vk-psoasync");
     setpriority(PRIO_PROCESS, 0, 10);   // under the game's threads, as the prewarm threads: no frame waits for these builds (their draws are skipped instead)
+    pso_pin_bg();
     for (;;) {
         pause_point();
         pthread_mutex_lock(&g_as_mu);
