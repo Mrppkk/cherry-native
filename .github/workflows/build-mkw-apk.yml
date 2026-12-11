@@ -25,15 +25,13 @@ jobs:
         run: |
           set -euo pipefail
           tests=(
-            t_android_pmode
-            t_android_bigcore
             t_android_pwlist
             t_android_lowram
             t_android_texlimit
             t_android_psogate
             t_android_qsched
-            t_android_fileback
-            t_android_gmem_merge
+            t_android_pace
+            t_android_gmem
           )
           targets=()
           for t in "${tests[@]}"; do
@@ -42,6 +40,12 @@ jobs:
           make -C dm/host/tests -j"$(nproc)" "${targets[@]}"
           for t in "${tests[@]}"; do
             echo "::group::$t"
+            "dm/host/tests/build/$t"
+            echo "::endgroup::"
+          done
+          for t in t_android_pmode t_android_bigcore; do
+            echo "::group::$t"
+            clang -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -Idm/host -o "dm/host/tests/build/$t" "dm/host/tests/$t.c"
             "dm/host/tests/build/$t"
             echo "::endgroup::"
           done
