@@ -1245,7 +1245,8 @@ void vka_up_flush(void) {
     unsigned k = (unsigned)g_ui; g_ui = -1;
     if (vka_hung()) return;   // abandon the open buffer and its staging for the lifetime of the failed device
     VkCommandBuffer cb = g_ub[k].cb;
-    vka_barrier(cb);   // everything the batch wrote, for every later submission on the queue
+    vka_xfer_barrier(cb, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                     VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);   // everything the upload batch wrote, for later submissions on the queue
     vka_xp_ts(cb, 2);
     VkResult r = vk.vkEndCommandBuffer(cb);
     uint64_t v = ++g_uval;

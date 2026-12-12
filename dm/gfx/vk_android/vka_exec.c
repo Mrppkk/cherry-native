@@ -1554,7 +1554,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         size_t wb = (size_t)((c->r.width + f->bw - 1) / f->bw) * f->bpb;
         if (!vka_scratch(wb * rows * (size_t)nz, al * 16, &s)) return;
         if (to_tex) for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) { VkBufferCopy bc = {o + z * img + y * row, s.off + (z * rows + y) * wb, wb}; vk.vkCmdCopyBuffer(g_cb, b, s.buf, 1, &bc); }
-        if (to_tex) vka_barrier(g_cb);
+        if (to_tex) vka_xfer_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
         row = wb; img = wb * rows;
     }
     VkBufferImageCopy rg[64]; int n = 0;
@@ -1570,7 +1570,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         vk.vkCmdCopyImageToBuffer(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, bounce ? s.buf : b, (uint32_t)n, rg);
         if (dsm) ds_merge(im, rg, n, bounce ? s.buf : b, bounce ? s.off : o, row, img);
         if (bounce) {
-            vka_barrier(g_cb);
+            vka_xfer_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             size_t wb = row, srow = S.copy_stride ? (size_t)S.copy_stride : wb, simg = S.copy_img_stride ? (size_t)S.copy_img_stride : srow * rows;
             for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) { VkBufferCopy bc = {s.off + (z * rows + y) * wb, o + z * simg + y * srow, wb}; vk.vkCmdCopyBuffer(g_cb, s.buf, b, 1, &bc); }
         }

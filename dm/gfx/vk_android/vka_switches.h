@@ -481,6 +481,7 @@
     X(DM_VK_UPLOAD_INFLIGHT_MB,  256.0, live, tex, "", 0, "=<MiB>: the batch staging in flight above which the replay thread waits for the oldest upload batch") \
     X(DM_VK_UPLOAD_MT,           3, live, tex, "", 0, "=<n>: helper threads (vk-upload) deswizzle big block-linear texture uploads with the replay thread, in runs...") \
     X(DM_VK_UPLOAD_MT_MIN,       256 << 10, live, tex, "", 0, "=<bytes>: the smallest texture upload DM_VK_UPLOAD_MT spreads over the helper threads") \
+    X(DM_VK_UP_BAR_NARROW,       1, live, sync, "", 0, "0: the barrier at an upload batch's end and the bounce barriers of a copy are full ALL_COMMANDS barriers again, as before 2026-12-11; by ...") \
     X(DM_VK_VALIDATE,            VKS_AT_USE, restart, dev, "", 0, "1: turns on the Khronos validation layer when it is installed") \
     X(DM_VK_VATTR_CLEAR,         1, live, draw, "", 0, "0: a vertex attribute state bind keeps the attributes past its count from the earlier binds (the old merge)...") \
     X(DM_VK_VB_FILTER,           1, live, draw, "", 0, "vertex buffers (consecutive slots in one call), the vertex input state and the index buffer are bound only...") \

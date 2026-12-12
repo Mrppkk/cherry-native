@@ -164,6 +164,18 @@ void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) {
     if (vka_gp_active) vka_gp_mark(cb, file, line);
     vka_xp_ts(cb, 8);
 }
+// Narrowed transfer-write barrier (DM_VK_UP_BAR_NARROW, default 1): orders prior TRANSFER_WRITE without stalling unrelated graphics/compute stages; does not settle vka_disp_pend
+void vka_xfer_barrier_at(VkCommandBuffer cb, VkPipelineStageFlags dst_stages, VkAccessFlags dst_access, const char *file, int line) {
+    static _Atomic int narrow = -1;
+    int n = atomic_load_explicit(&narrow, memory_order_relaxed);
+    if (n < 0) { n = VKA_ENV("DM_VK_UP_BAR_NARROW", 1); atomic_store_explicit(&narrow, n, memory_order_relaxed); }
+    if (!n) { vka_barrier_at(cb, file, line); return; }
+    vka_n_bar++;
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = dst_access};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, dst_stages, 0, 1, &mb, 0, NULL, 0, NULL);
+    if (vka_gp_active) vka_gp_mark(cb, file, line);
+    vka_xp_ts(cb, 8);
+}
 void vka_img_barrier(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
         .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img,
