@@ -112,11 +112,18 @@ jobs:
           OPT_DEBUG_KEYSTORE_B64: ${{ secrets.OPT_DEBUG_KEYSTORE_B64 }}
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.android"
           if [ -n "$OPT_DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
             printf '%s' "$OPT_DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-            ls -lh "$HOME/.android/debug.keystore"
+          elif [ -f "$GITHUB_WORKSPACE/android/keystore/debug.keystore" ]; then
+            cp "$GITHUB_WORKSPACE/android/keystore/debug.keystore" "$HOME/.android/debug.keystore"
+          else
+            echo "ERRO: nenhum keystore disponivel (secret vazio e arquivo commitado ausente)" >&2
+            exit 1
           fi
+          ls -lh "$HOME/.android/debug.keystore"
+          echo "SHA256 do keystore:"
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android 2>/dev/null | grep -i "SHA256"
 
       - name: Build side-by-side All-Games optimization APK
         working-directory: android/app
@@ -132,6 +139,14 @@ jobs:
             -PnxPackStage="$RUNNER_TEMP/stage" \
             apk
           ls -lh out/
+
+      - name: Show APK signing certificate (must stay the same across builds)
+        working-directory: android/app
+        run: |
+          set -euo pipefail
+          APK=$(ls out/*.apk | head -1)
+          echo "APK: $APK"
+          keytool -printcert -jarfile "$APK" 2>/dev/null | grep -i "SHA256" || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
